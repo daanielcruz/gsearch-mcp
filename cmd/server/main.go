@@ -1133,7 +1133,7 @@ func main() {
 
 	s := server.NewMCPServer(
 		"gsearch",
-		"1.2.3",
+		"1.2.4",
 		server.WithToolCapabilities(false),
 	)
 
