@@ -874,9 +874,64 @@ func TestSaveCreds(t *testing.T) {
 	}
 }
 
+func TestSearchAPIKeyFallback(t *testing.T) {
+	isolateServer(t)
+	apiKey = "fake-key"
+	calls := 0
+	mockTransport(t, func(req *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			checkRequest(t, req, "POST", apiKeyEndpoint+"/models/"+defaultModel+":generateContent", "")
+			return testResponse(404, `{"error":{"message":"model not found"}}`, false), nil
+		}
+		checkRequest(t, req, "POST", apiKeyEndpoint+"/models/gemini-3.5-flash-lite:generateContent", "")
+		return testResponse(200, `{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}`, false), nil
+	})
+	got, err := googleSearch(context.Background(), "test")
+	checkResult(t, got, err, "ok", "")
+	if calls != 2 {
+		t.Fatalf("calls = %d, want 2", calls)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // parseResponse
 // ---------------------------------------------------------------------------
+
+func TestResponseParts(t *testing.T) {
+	for _, tc := range []struct{ name, parts, supports, want string }{
+		{"leading thought", `{"thought":true,"text":"Nota. "},{"text":"Paris."}`,
+			`{"segment":{"partIndex":1,"endIndex":6},"groundingChunkIndices":[0]}`, "Paris.[1]"},
+		{"relative byte offset", `{"text":"França: "},{"text":"Paris."}`,
+			`{"segment":{"partIndex":1,"endIndex":6},"groundingChunkIndices":[0]}`, "França: Paris.[1]"},
+		{"hidden and non-text parts retain indices", `{"text":"A"},{"thought":true,"text":"B"},{"inlineData":{}},{"text":"café!"}`,
+			`{"segment":{"partIndex":3,"endIndex":5},"groundingChunkIndices":[1]},
+			 {"segment":{"partIndex":1,"endIndex":1},"groundingChunkIndices":[0]},
+			 {"segment":{"partIndex":2,"endIndex":1},"groundingChunkIndices":[0]},
+			 {"segment":{"endIndex":1},"groundingChunkIndices":[0]}`, "A[1]café[2]!"},
+		{"only thought", `{"thought":true,"text":"Nota."}`, ``, "No results"},
+		{"limit to referenced part", `{"text":"Olá"},{"text":" mundo"}`,
+			`{"segment":{"endIndex":200},"groundingChunkIndices":[0]}`, "Olá[1] mundo"},
+		{"invalid offsets and references", `{"text":"Olá"}`,
+			`{"segment":{"partIndex":-1,"endIndex":1},"groundingChunkIndices":[0]},
+			 {"segment":{"partIndex":2,"endIndex":1},"groundingChunkIndices":[0]},
+			 {"segment":{"endIndex":3},"groundingChunkIndices":[0]},
+			 {"segment":{"endIndex":-1},"groundingChunkIndices":[0]},
+			 {"segment":{},"groundingChunkIndices":[0]},
+			 {"segment":{"endIndex":4},"groundingChunkIndices":[-1,1,2]}`, "Olá[2]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := `{"candidates":[{"content":{"parts":[` + tc.parts + `]},"groundingMetadata":{
+				"groundingChunks":[{"web":{"uri":"https://example.org/a"}},{"web":{"uri":"https://example.org/b"}}],
+				"groundingSupports":[` + tc.supports + `]}}]}`
+			got, err := parseResponse([]byte(data))
+			if tc.want != "No results" {
+				got, _, _ = strings.Cut(got, "\n\nSources:")
+			}
+			checkResult(t, got, err, tc.want, "")
+		})
+	}
+}
 
 func TestParseResponse(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -68,7 +68,7 @@ def manifests():
     require(package["mcpName"] == server["name"], "MCP namespace mismatch")
     require(any(p["registryType"] == "npm" and p["identifier"] == package["name"] for p in server["packages"]), "npm/MCP package mismatch")
     require(all(p["version"] == version for p in server["packages"]), "MCP package version mismatch")
-    for directory in (".claude-plugin", ".cursor-plugin", ".codex-plugin", ".agents/plugins"):
+    for directory in (".claude-plugin", ".cursor-plugin", ".codex-plugin", ".antigravity-plugin", ".agents/plugins"):
         for filename in ("plugin.json", "marketplace.json"):
             path = ROOT / directory / filename
             if path.exists():
@@ -76,7 +76,8 @@ def manifests():
                 entries = data.get("plugins", [data])
                 if filename == "plugin.json":
                     require(data.get("version") == version, f"Version mismatch: {directory}/{filename}")
-                    entry = data.get("mcpServers", {}).get("gsearch", {})
+                    config = load(ROOT / "mcp_config.json") if directory == ".antigravity-plugin" else data
+                    entry = config.get("mcpServers", {}).get("gsearch", {})
                     require(entry.get("command") == "npx" and entry.get("args") == ["-y", f"{package['name']}@{version}"], f"MCP package pin mismatch: {directory}/{filename}")
                 else:
                     require(all(p.get("version", version) == version for p in entries), f"Version mismatch: {directory}/{filename}")

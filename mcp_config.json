@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "gsearch": {
+      "command": "npx",
+      "args": ["-y", "@daanielcruz/gsearch-mcp@1.2.3"]
+    }
+  }
+}

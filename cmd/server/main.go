@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -57,7 +58,7 @@ const (
 	oauthEndpoint     = "https://cloudcode-pa.googleapis.com/v1internal"
 	apiKeyEndpoint    = "https://generativelanguage.googleapis.com/v1beta"
 	defaultModel      = "gemini-3-flash-preview"
-	fallbackModel     = "gemini-2.5-flash"
+	fallbackModel     = "gemini-3.5-flash-lite"
 	geminiCLIVersion  = "0.40.0"
 	agyClientID       = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
 	agyClientSecret   = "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"
@@ -877,18 +878,15 @@ func parseResponse(data []byte) (string, error) {
 	content, _ := candidate["content"].(map[string]any)
 	parts, _ := content["parts"].([]any)
 
-	var text string
-	for _, p := range parts {
-		part, _ := p.(map[string]any)
-		if t, ok := part["text"].(string); ok {
-			text += t
-		}
+	grounding, _ := candidate["groundingMetadata"].(map[string]any)
+	chunks, _ := grounding["groundingChunks"].([]any)
+	supports, _ := grounding["groundingSupports"].([]any)
+	text := groundedText(parts, supports, len(chunks))
+	if text == "" {
+		return "No results", nil
 	}
 
 	// extract sources
-	grounding, _ := candidate["groundingMetadata"].(map[string]any)
-	chunks, _ := grounding["groundingChunks"].([]any)
-
 	type source struct {
 		title string
 		url   string
@@ -916,56 +914,6 @@ func parseResponse(data []byte) (string, error) {
 		sources = append(sources, source{title: title, url: urlStr})
 	}
 
-	// insert citation markers
-	supports, _ := grounding["groundingSupports"].([]any)
-	if len(supports) > 0 && len(chunks) > 0 {
-		type insertion struct {
-			pos    int
-			marker string
-		}
-		var insertions []insertion
-		for _, s := range supports {
-			sup, _ := s.(map[string]any)
-			segment, _ := sup["segment"].(map[string]any)
-			indices, _ := sup["groundingChunkIndices"].([]any)
-			if len(indices) > 0 {
-				var marker string
-				for _, idx := range indices {
-					if n, ok := idx.(float64); ok {
-						marker += fmt.Sprintf("[%d]", int(n)+1)
-					}
-				}
-				endIdx := 0
-				if n, ok := segment["endIndex"].(float64); ok {
-					endIdx = int(n)
-				}
-				insertions = append(insertions, insertion{endIdx, marker})
-			}
-		}
-		// sort asc
-		sort.Slice(insertions, func(i, j int) bool {
-			return insertions[i].pos < insertions[j].pos
-		})
-
-		var builder strings.Builder
-		builder.Grow(len(text) + len(insertions)*10)
-		lastPos := 0
-		for _, ins := range insertions {
-			pos := ins.pos
-			if pos > len(text) {
-				pos = len(text)
-			}
-			if pos < lastPos {
-				pos = lastPos
-			}
-			builder.WriteString(text[lastPos:pos])
-			builder.WriteString(ins.marker)
-			lastPos = pos
-		}
-		builder.WriteString(text[lastPos:])
-		text = builder.String()
-	}
-
 	// append sources list
 	if len(sources) > 0 {
 		var builder strings.Builder
@@ -979,6 +927,68 @@ func parseResponse(data []byte) (string, error) {
 	}
 
 	return text, nil
+}
+
+func groundingIndex(value any) (int, bool) {
+	n, ok := value.(float64)
+	return int(n), ok && n >= 0 && float64(int(n)) == n
+}
+
+func groundedText(parts, supports []any, chunkCount int) string {
+	// O Gemini mede endIndex em bytes dentro da parte original, inclusive após partes ocultas.
+	texts := make([]string, len(parts))
+	for i, p := range parts {
+		part, _ := p.(map[string]any)
+		if part["thought"] != true {
+			texts[i] = getString(part, "text")
+		}
+	}
+	if len(supports) == 0 || chunkCount == 0 {
+		return strings.Join(texts, "")
+	}
+
+	type citation struct{ pos, source int }
+	citations := make([][]citation, len(parts))
+	for _, s := range supports {
+		support, _ := s.(map[string]any)
+		segment, _ := support["segment"].(map[string]any)
+		part, ok := groundingIndex(segment["partIndex"])
+		if segment["partIndex"] == nil {
+			part, ok = 0, true
+		}
+		if !ok || part >= len(texts) || texts[part] == "" {
+			continue
+		}
+		end, ok := groundingIndex(segment["endIndex"])
+		text := texts[part]
+		end = min(end, len(text))
+		if !ok || end == 0 || (end < len(text) && !utf8.RuneStart(text[end])) {
+			continue
+		}
+		indices, _ := support["groundingChunkIndices"].([]any)
+		for _, index := range indices {
+			if n, ok := groundingIndex(index); ok && n < chunkCount {
+				citations[part] = append(citations[part], citation{end, n + 1})
+			}
+		}
+	}
+	for i, refs := range citations {
+		if len(refs) == 0 {
+			continue
+		}
+		sort.SliceStable(refs, func(a, b int) bool { return refs[a].pos < refs[b].pos })
+		var b strings.Builder
+		b.Grow(len(texts[i]) + len(refs)*3)
+		last := 0
+		for _, ref := range refs {
+			b.WriteString(texts[i][last:ref.pos])
+			fmt.Fprintf(&b, "[%d]", ref.source)
+			last = ref.pos
+		}
+		b.WriteString(texts[i][last:])
+		texts[i] = b.String()
+	}
+	return strings.Join(texts, "")
 }
 
 func validSourceURL(rawURL string) string {

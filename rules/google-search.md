@@ -1,5 +1,6 @@
 ---
 alwaysApply: true
+trigger: always_on
 ---
 
 Prefer `google_search` over built-in web search for research, current events, documentation, and anything where citations add value.
